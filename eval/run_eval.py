@@ -110,7 +110,12 @@ def _ablation_rows(control: AggregateReport, verifier: AggregateReport):
     return rows
 
 
-def _run_ablation(questions, runs):
+def _judge_citations(resp, judge_context):
+    """The evidence handed to the judge: full untruncated chunks, or old previews."""
+    return resp.evidence if judge_context == "full" else resp.sources
+
+
+def _run_ablation(questions, runs, judge_context="full"):
     """Run both arms on ONE shared generation per case, toggling only the verifier.
 
     Generation (retrieval + LLM) is identical for both arms; the verifier is the
@@ -128,10 +133,11 @@ def _run_ablation(questions, runs):
             # One generation, verifier OFF — this is the control answer.
             resp = answer_question(q.question, verify=False)
             responses.append(resp)
-            control.append(evaluate_case(q, resp.answer, resp.sources))
+            judge_cites = _judge_citations(resp, judge_context)
+            control.append(evaluate_case(q, resp.answer, judge_cites))
             # Apply the verifier to the SAME generated answer for the treatment arm.
             _, marked = verify_citations(resp.answer, resp.sources)
-            verifier.append(evaluate_case(q, marked, resp.sources))
+            verifier.append(evaluate_case(q, marked, judge_cites))
         control_runs.append(control)
         verifier_runs.append(verifier)
     print()
@@ -220,6 +226,9 @@ def main() -> None:
                         help="enable the Planner (decompose into sub-queries, balanced retrieval)")
     parser.add_argument("--ablation", action="store_true",
                         help="run both arms (control vs +verifier) on shared generation and compare")
+    parser.add_argument("--judge-context", choices=["preview", "full"], default="full",
+                        help="evidence the judge sees: 'full' = untruncated chunks (default), "
+                             "'preview' = the old ~240-char display snippets")
     parser.add_argument("--out", help="explicit output path for the JSON results file")
     args = parser.parse_args()
 
@@ -237,7 +246,8 @@ def main() -> None:
 
     # --- Ablation mode: control vs +verifier on one shared generation ---------
     if args.ablation:
-        control_report, verifier_report, responses = _run_ablation(questions, args.runs)
+        control_report, verifier_report, responses = _run_ablation(
+            questions, args.runs, args.judge_context)
         _print_ablation(control_report, verifier_report)
         judge_usage = get_judge_usage()
         judge_cost = estimate_cost_usd(
@@ -260,6 +270,7 @@ def main() -> None:
             "llm_seed": settings.llm_seed,
             "top_k": settings.top_k,
             "embed_model": settings.embed_model,
+            "judge_context": args.judge_context,
             "control_report": control_report.model_dump(),
             "verifier_report": verifier_report.model_dump(),
         }, indent=2, default=str), encoding="utf-8")
@@ -278,7 +289,7 @@ def main() -> None:
                   end="", flush=True)
             resp = answer_question(q.question, verify=verify, plan=args.plan)
             responses.append(resp)
-            results.append(evaluate_case(q, resp.answer, resp.sources))
+            results.append(evaluate_case(q, resp.answer, _judge_citations(resp, args.judge_context)))
         all_runs.append(results)
     print()
 
@@ -302,6 +313,7 @@ def main() -> None:
         "questions": len(questions),
         "verifier_enabled": verify,
         "planner_enabled": args.plan,
+        "judge_context": args.judge_context,
         "model": responses[0].model if responses else None,
         "system_fingerprint": responses[0].system_fingerprint if responses else None,
         "llm_seed": settings.llm_seed,

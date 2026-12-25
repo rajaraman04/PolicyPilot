@@ -90,8 +90,15 @@ def _format_context(citations: list[Citation]) -> str:
     return "\n\n".join(blocks)
 
 
-def _dedupe_sources(citations: list[Citation]) -> list[Citation]:
-    """One entry per (document, page), with a short snippet preview for the API."""
+def _dedupe_sources(citations: list[Citation], preview: bool = True) -> list[Citation]:
+    """One entry per (document, page).
+
+    With ``preview`` (default) the snippet is truncated to ~240 chars for the API
+    display. With ``preview=False`` the full snippet is kept — same normalisation
+    (strip + collapse newlines) but no truncation — so the only difference from a
+    preview is the cut. That lets the eval isolate the effect of judging on full
+    vs. truncated evidence.
+    """
     seen: set[tuple[str, int]] = set()
     sources: list[Citation] = []
     for c in citations:
@@ -99,10 +106,10 @@ def _dedupe_sources(citations: list[Citation]) -> list[Citation]:
         if key in seen:
             continue
         seen.add(key)
-        preview = c.snippet.strip().replace("\n", " ")
-        if len(preview) > _SNIPPET_PREVIEW:
-            preview = preview[:_SNIPPET_PREVIEW] + "..."
-        sources.append(Citation(document=c.document, page=c.page, snippet=preview))
+        text = c.snippet.strip().replace("\n", " ")
+        if preview and len(text) > _SNIPPET_PREVIEW:
+            text = text[:_SNIPPET_PREVIEW] + "..."
+        sources.append(Citation(document=c.document, page=c.page, snippet=text))
     return sources
 
 
@@ -224,6 +231,7 @@ def answer_question(
     if not citations:
         answer_text = NO_EVIDENCE_MSG
         sources: list[Citation] = []
+        evidence: list[Citation] = []
     else:
         # Time the whole LLM stage (client fetch + call). After warm-up the
         # client is already built, so this is essentially the API round-trip.
@@ -231,6 +239,10 @@ def answer_question(
         answer_text, usage, model_name, fingerprint = generate_answer(question, citations)
         llm_ms = (time.perf_counter() - t_llm) * 1000
         sources = _dedupe_sources(citations)
+        # The judge must see EXACTLY what the writer saw: the same citation list
+        # handed to generate_answer — same chunks (including two from one page),
+        # same order, same raw text. No dedupe, no truncation, no newline changes.
+        evidence = list(citations)
 
     total_ms = (time.perf_counter() - start) * 1000
     breakdown = LatencyBreakdown(
@@ -278,6 +290,7 @@ def answer_question(
         question=question,
         answer=answer_text,
         sources=sources,
+        evidence=evidence,
         latency_ms=breakdown.total_ms,
         timings=breakdown,
         usage=usage,

@@ -74,7 +74,13 @@ class AnswerResponse(BaseModel):
 
     question: str
     answer: str
+    # `sources` are display previews (snippet truncated to ~240 chars), one per
+    # (document, page). `evidence` is EXACTLY the citation list the writer model
+    # was given — same chunks (including two from one page), same order, same raw
+    # text — so the eval judge is scored on what the model actually read, not a
+    # preview. Internal/eval use only; the API's QueryResponse is unchanged.
     sources: list[Citation] = []
+    evidence: list[Citation] = []
     latency_ms: float | None = None
     timings: LatencyBreakdown | None = None
 
