@@ -26,6 +26,42 @@ def test_parses_multiple_separate_citations():
 def test_no_false_positive_on_prose():
     assert parse_citations("See page 4 of the report for details.") == []
     assert parse_citations("No citation here at all.") == []
+    # A page number with no .pdf filename must never match.
+    assert parse_citations("The fine was 20 million on p.99 of some law.") == []
+
+
+def test_parses_multi_page_in_one_parenthesis():
+    assert parse_citations("Tiers (nist_csf.pdf, p.8, p.99).") == [
+        ("nist_csf.pdf", 8), ("nist_csf.pdf", 99)]
+
+
+def test_parses_pages_joined_by_and():
+    assert parse_citations("Tiers (nist_csf.pdf, p.8 and p.99).") == [
+        ("nist_csf.pdf", 8), ("nist_csf.pdf", 99)]
+
+
+def test_parses_pp_list_without_repeated_prefix():
+    assert parse_citations("Tiers (nist_csf.pdf, pp. 8, 99).") == [
+        ("nist_csf.pdf", 8), ("nist_csf.pdf", 99)]
+
+
+def test_page_order_does_not_change_parsed_set():
+    a = parse_citations("(nist_csf.pdf, p.8, p.99).")
+    b = parse_citations("(nist_csf.pdf, p.99, p.8).")
+    assert set(a) == set(b) == {("nist_csf.pdf", 8), ("nist_csf.pdf", 99)}
+
+
+def test_range_hyphen_is_one_citation_represented_by_first_page():
+    assert parse_citations("Tiers (nist_csf.pdf, pp. 8-10).") == [("nist_csf.pdf", 8)]
+
+
+def test_range_en_dash_is_one_citation():
+    assert parse_citations("Tiers (nist_csf.pdf, pp. 8\u201310).") == [("nist_csf.pdf", 8)]
+
+
+def test_split_sentences_not_broken_by_multi_page_citation():
+    ans = "Tiers (nist_csf.pdf, p.8, p.99). Govern matters (nist_csf.pdf, pp. 4-6)."
+    assert len(split_sentences(ans)) == 2
 
 
 def test_split_sentences_not_broken_by_grouped_citation_period():

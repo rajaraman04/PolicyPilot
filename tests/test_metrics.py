@@ -105,6 +105,31 @@ def test_citation_coverage_flags_fabricated_citation():
     assert res.fabricated_citations == ["(nist_csf.pdf, p.99)"]
 
 
+def test_scorer_and_verifier_agree_on_fabricated_count():
+    """The eval scorer and the Verifier must count fabricated citations identically
+    for every citation shape — single, list, range, grouped, and all-valid."""
+    from app.verifier import verify_citations
+
+    retrieved = [cite(page=8), cite(page=9)]  # only p.8 and p.9 retrieved
+    # Full factual sentences (>= 20 chars) so citation_coverage is applicable.
+    cases = [
+        "The Core has six functions as described (nist_csf.pdf, p.8).",            # 0 fab
+        "The maximum fine is very large indeed (nist_csf.pdf, p.99).",             # 1
+        "Tiers and profiles are both defined here (nist_csf.pdf, p.8, p.99).",     # 1 (p.99)
+        "Govern spans several consecutive pages here (nist_csf.pdf, pp. 8-9).",    # 0
+        "Govern spans several consecutive pages here (nist_csf.pdf, pp. 8-10).",   # 1 (range)
+        "Two separate claims are grouped together (nist_csf.pdf, p.8; nist_csf.pdf, p.31).",   # 1
+        "Two separate valid claims grouped together (nist_csf.pdf, p.8; nist_csf.pdf, p.9).",  # 0
+    ]
+    for ans in cases:
+        scorer = metrics.citation_coverage(ans, retrieved)
+        verifier, _ = verify_citations(ans, retrieved)
+        scorer_count = len(scorer.fabricated_citations)
+        verifier_count = len(verifier.fabricated)
+        assert scorer_count == verifier_count, (
+            f"{ans!r}: scorer={scorer_count} verifier={verifier_count}")
+
+
 def test_citation_coverage_not_applicable_for_short_refusal():
     res = metrics.citation_coverage("I don't know.", [])
     assert res.applicable is False

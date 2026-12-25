@@ -22,7 +22,12 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from app.citations import CITATION_RE, parse_citations, split_sentences  # noqa: F401
+from app.citations import (  # noqa: F401
+    CITATION_RE,
+    fabricated_citation_labels,
+    parse_citations,
+    split_sentences,
+)
 from app.schemas import Citation
 from eval.gold_set import Behavior, Category, GoldQuestion
 from eval.judge import DERIVED, SUPPORTED, UNSUPPORTED, judge_is_refusal, judge_sentence_support
@@ -291,13 +296,11 @@ def citation_coverage(answer: str, citations: list[Citation]) -> CitationCoverag
         else:
             uncited.append(s)
 
-    # A citation is fabricated if that (doc, page) pair was never retrieved.
+    # A citation is fabricated if its page(s) were never retrieved. Uses the same
+    # citation units and all-or-nothing range rule as the Verifier, so the scorer
+    # and the Verifier always report the same fabricated citations.
     retrieved_pairs = {(c.document.lower(), c.page) for c in citations}
-    fabricated = [
-        f"({doc}, p.{page})"
-        for doc, page in parse_citations(answer)
-        if (doc.lower(), page) not in retrieved_pairs
-    ]
+    fabricated = fabricated_citation_labels(answer, retrieved_pairs)
 
     return CitationCoverageResult(
         score=round(cited / len(sentences), 4),

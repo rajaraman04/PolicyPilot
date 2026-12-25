@@ -2,6 +2,7 @@
 
 from app.decision import citation_coverage, decide, verification_pass_rate
 from app.schemas import Citation, CitationRef, Decision, VerificationResult
+from app.verifier import verify_citations
 
 
 def _verified(pairs):
@@ -22,6 +23,26 @@ def _partly(passed, fabricated):
 
 def _cite(doc="nist_csf.pdf", page=8):
     return Citation(document=doc, page=page, snippet="t")
+
+
+# --- citation order must not change the decision or confidence -------------
+
+
+def test_page_order_does_not_change_decision_or_confidence():
+    """'(doc, p.8, p.99)' and '(doc, p.99, p.8)' must decide identically.
+
+    Reproduces the reported bug: one order gave Approved/1.0 and the reverse
+    gave Denied/0.0. With only p.8 retrieved, both must be Approved (one valid
+    citation stands) with the same confidence.
+    """
+    retrieved = [_cite(page=8)]  # p.99 not retrieved
+    results = []
+    for ans in ("Tiers (nist_csf.pdf, p.8, p.99).", "Tiers (nist_csf.pdf, p.99, p.8)."):
+        verification, marked = verify_citations(ans, retrieved)
+        results.append(decide(marked, retrieved, verification))
+    (d1, c1), (d2, c2) = results
+    assert d1 == d2 == Decision.APPROVED
+    assert c1 == c2
 
 
 # --- refusal -> NEEDS_MORE_INFO --------------------------------------------
