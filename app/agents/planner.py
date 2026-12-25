@@ -10,5 +10,9 @@ from app.planner import plan_query
 
 
 def planner_node(state: dict) -> dict:
-    sub_queries, usage = plan_query(state["question"])
-    return {"planned_queries": sub_queries, "planner_usage": usage}
+    sub_queries, usage, fallback = plan_query(state["question"])
+    return {
+        "planned_queries": sub_queries,
+        "planner_usage": usage,
+        "planner_fallback": fallback,
+    }

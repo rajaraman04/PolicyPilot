@@ -27,6 +27,7 @@ class GraphState(TypedDict, total=False):
 
     question: str
     planned_queries: list[str]
+    planner_fallback: bool
     citations: list[Citation]
     answer: str
     verification: VerificationResult

@@ -209,7 +209,7 @@ def answer_question(
 
     if plan:
         t_plan = time.perf_counter()
-        planned_queries, plan_usage = plan_query(question)
+        planned_queries, plan_usage, _ = plan_query(question)
         plan_ms = (time.perf_counter() - t_plan) * 1000
         citations, timings = _retriever.retrieve_multi(planned_queries, total_k=top_k)
     else:
