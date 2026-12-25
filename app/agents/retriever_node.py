@@ -11,7 +11,9 @@ from app.rag import NO_EVIDENCE_MSG, _retriever, generate_answer
 
 
 def retriever_node(state: dict) -> dict:
-    citations, _timings = _retriever.retrieve_multi(state["planned_queries"])
+    citations, _timings = _retriever.retrieve_multi(
+        state["planned_queries"], total_k=state.get("top_k")
+    )
     if not citations:
         return {"citations": [], "answer": NO_EVIDENCE_MSG, "gen_usage": None}
 

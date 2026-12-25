@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,8 +31,10 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from app.config import settings  # noqa: E402
+from app.graph import run_graph  # noqa: E402
 from app.pricing import estimate_cost_usd  # noqa: E402
-from app.rag import answer_question, warmup  # noqa: E402
+from app.rag import _dedupe_sources, answer_question, warmup  # noqa: E402
+from app.schemas import Decision  # noqa: E402
 from app.verifier import verify_citations  # noqa: E402
 from eval.aggregate import (  # noqa: E402
     AggregateReport,
@@ -115,7 +118,124 @@ def _judge_citations(resp, judge_context):
     return resp.evidence if judge_context == "full" else resp.sources
 
 
-def _run_ablation(questions, runs, judge_context="full"):
+# --------------------------------------------------------------------------
+# Paths: graph (product, default) | single (single-pass) | planner (old plan=True)
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class PathResponse:
+    """One case's output, normalised across paths so the loop is path-agnostic.
+
+    Carries latency_ms / timings / cost_usd so attach_telemetry works unchanged;
+    on the graph path timings is None, so per-stage times render as n/a (not 0).
+    """
+
+    answer: str
+    evidence: list  # full chunks the writer saw (judge, full mode)
+    sources: list   # one-per-page 240-char previews (judge, preview mode)
+    usage: object
+    cost_usd: float | None
+    latency_ms: float | None
+    timings: object
+    model: str | None
+    system_fingerprint: str | None
+    planned_queries: list | None
+    planner_fallback: bool | None
+    decision: object  # Decision | None (graph only)
+    confidence: float | None
+    top_k_used: int
+    writer_chunks: int
+
+
+def _resolve_path(args) -> tuple[str, bool]:
+    """Map the flags to (path, verify), rejecting combinations that don't fit.
+
+    New: --path graph|single|planner (graph is the default product path). The
+    legacy --plan still selects the planner path and still works on its own, but
+    combining it with --path is an error so a path is never chosen silently.
+    """
+    if args.plan and args.path:
+        raise SystemExit("choose either --path or the legacy --plan, not both.")
+
+    if args.ablation:
+        if args.plan or (args.path and args.path != "single"):
+            raise SystemExit("--ablation runs the single-pass arms only; drop --path/--plan.")
+        return "single", not args.no_verifier
+
+    if args.plan:
+        path = "planner"
+    elif args.path:
+        path = args.path
+    else:
+        path = "graph"  # new default: the real product flow
+
+    if path == "graph" and args.no_verifier:
+        raise SystemExit("the graph path always verifies; --no-verifier is not valid with --path graph.")
+
+    return path, not args.no_verifier
+
+
+def _print_run_context(path: str, args, verify: bool) -> None:
+    """Announce the configuration at the top of every run and dry run, so the
+    switch to the graph default is never a silent change."""
+    top_k = args.top_k if args.top_k is not None else settings.top_k
+    if args.ablation:
+        print(f"MODE: ablation (single-pass control vs +verifier)   "
+              f"top_k: {top_k}   judge-context: {args.judge_context}")
+    else:
+        print(f"PATH: {path}   top_k: {top_k}   "
+              f"verifier: {'on' if verify else 'off'}   judge-context: {args.judge_context}")
+    if args.dry_run:
+        print("  (dry run — no API calls)")
+
+
+def _run_case(question: str, path: str, top_k: int | None, verify: bool) -> PathResponse:
+    """Run one question through the selected path and normalise the result."""
+    top_k_used = top_k if top_k is not None else settings.top_k
+
+    if path == "graph":
+        st = run_graph(question, top_k=top_k)
+        citations = st.get("citations", []) or []
+        return PathResponse(
+            answer=st["answer"],
+            evidence=list(citations),  # exactly what the writer saw
+            sources=_dedupe_sources(citations),
+            usage=st.get("usage"),
+            cost_usd=st.get("cost_usd"),
+            latency_ms=st.get("latency_ms"),
+            timings=None,  # graph doesn't expose per-stage times yet (Phase 1)
+            model=st.get("model"),
+            system_fingerprint=st.get("system_fingerprint"),
+            planned_queries=st.get("planned_queries"),
+            planner_fallback=st.get("planner_fallback"),
+            decision=st.get("decision"),
+            confidence=st.get("confidence"),
+            top_k_used=top_k_used,
+            writer_chunks=len(citations),
+        )
+
+    resp = answer_question(question, top_k=top_k, verify=verify, plan=(path == "planner"))
+    return PathResponse(
+        answer=resp.answer,
+        evidence=resp.evidence,
+        sources=resp.sources,
+        usage=resp.usage,
+        cost_usd=resp.cost_usd,
+        latency_ms=resp.latency_ms,
+        timings=resp.timings,
+        model=resp.model,
+        system_fingerprint=resp.system_fingerprint,
+        planned_queries=resp.planned_queries,
+        planner_fallback=None,
+        decision=None,
+        confidence=None,
+        top_k_used=top_k_used,
+        writer_chunks=len(resp.evidence),
+    )
+
+
+def _run_ablation(questions, runs, judge_context="full", top_k=None):
     """Run both arms on ONE shared generation per case, toggling only the verifier.
 
     Generation (retrieval + LLM) is identical for both arms; the verifier is the
@@ -131,7 +251,7 @@ def _run_ablation(questions, runs, judge_context="full"):
             print(f"\rablation run {run_no}/{runs}  case {i}/{len(questions)}  {q.id}   ",
                   end="", flush=True)
             # One generation, verifier OFF — this is the control answer.
-            resp = answer_question(q.question, verify=False)
+            resp = answer_question(q.question, top_k=top_k, verify=False)
             responses.append(resp)
             judge_cites = _judge_citations(resp, judge_context)
             control.append(evaluate_case(q, resp.answer, judge_cites))
@@ -220,10 +340,16 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="cap the number of questions")
     parser.add_argument("--dry-run", action="store_true",
                         help="estimate cost and exit without calling anything")
+    parser.add_argument("--path", choices=["graph", "single", "planner"], default=None,
+                        help="which pipeline to evaluate: 'graph' = the real product flow "
+                             "(default), 'single' = single-pass baseline, 'planner' = old "
+                             "answer_question(plan=True) for run A")
+    parser.add_argument("--top-k", type=int, default=None,
+                        help="retrieval budget; applies on every path. Default: settings.top_k")
     parser.add_argument("--no-verifier", action="store_true",
-                        help="disable the citation verifier (single-pass control arm)")
+                        help="disable the citation verifier (single/planner paths only)")
     parser.add_argument("--plan", action="store_true",
-                        help="enable the Planner (decompose into sub-queries, balanced retrieval)")
+                        help="legacy alias for --path planner; cannot be combined with --path")
     parser.add_argument("--ablation", action="store_true",
                         help="run both arms (control vs +verifier) on shared generation and compare")
     parser.add_argument("--judge-context", choices=["preview", "full"], default="full",
@@ -232,9 +358,13 @@ def main() -> None:
     parser.add_argument("--out", help="explicit output path for the JSON results file")
     args = parser.parse_args()
 
+    path, verify = _resolve_path(args)
+
     questions = _select(load_gold_set().questions, args.ids, args.category, args.limit)
     if not questions:
         raise SystemExit("no questions selected")
+
+    _print_run_context(path, args, verify)
 
     if args.dry_run:
         _dry_run(questions, args.runs)
@@ -247,7 +377,7 @@ def main() -> None:
     # --- Ablation mode: control vs +verifier on one shared generation ---------
     if args.ablation:
         control_report, verifier_report, responses = _run_ablation(
-            questions, args.runs, args.judge_context)
+            questions, args.runs, args.judge_context, args.top_k)
         _print_ablation(control_report, verifier_report)
         judge_usage = get_judge_usage()
         judge_cost = estimate_cost_usd(
@@ -268,9 +398,11 @@ def main() -> None:
             "model": responses[0].model if responses else None,
             "system_fingerprint": responses[0].system_fingerprint if responses else None,
             "llm_seed": settings.llm_seed,
-            "top_k": settings.top_k,
+            "path": "single",
+            "top_k": args.top_k if args.top_k is not None else settings.top_k,
             "embed_model": settings.embed_model,
             "judge_context": args.judge_context,
+            "writer_chunks_per_case": [len(r.evidence) for r in responses],
             "control_report": control_report.model_dump(),
             "verifier_report": verifier_report.model_dump(),
         }, indent=2, default=str), encoding="utf-8")
@@ -280,15 +412,15 @@ def main() -> None:
     warmup()
     reset_judge_usage()
 
-    verify = not args.no_verifier
-    all_runs, responses = [], []
+    all_runs, responses, decisions = [], [], []
     for run_no in range(1, args.runs + 1):
         results = []
         for i, q in enumerate(questions, start=1):
             print(f"\rrun {run_no}/{args.runs}  case {i}/{len(questions)}  {q.id}   ",
                   end="", flush=True)
-            resp = answer_question(q.question, verify=verify, plan=args.plan)
+            resp = _run_case(q.question, path, args.top_k, verify)
             responses.append(resp)
+            decisions.append(resp.decision.value if isinstance(resp.decision, Decision) else None)
             results.append(evaluate_case(q, resp.answer, _judge_citations(resp, args.judge_context)))
         all_runs.append(results)
     print()
@@ -307,21 +439,28 @@ def main() -> None:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_path = Path(args.out) if args.out else RESULTS_DIR / f"eval_{stamp}.json"
+    top_k_used = responses[0].top_k_used if responses else (
+        args.top_k if args.top_k is not None else settings.top_k)
     payload = {
         "timestamp_utc": stamp,
         "runs": args.runs,
         "questions": len(questions),
+        "path": path,
         "verifier_enabled": verify,
-        "planner_enabled": args.plan,
+        "planner_enabled": path in ("graph", "planner"),
         "judge_context": args.judge_context,
         "model": responses[0].model if responses else None,
         "system_fingerprint": responses[0].system_fingerprint if responses else None,
         "llm_seed": settings.llm_seed,
-        "top_k": settings.top_k,
+        "top_k": top_k_used,
         "embed_model": settings.embed_model,
         "judge_usage": judge_usage,
         "judge_cost_usd": judge_cost,
         "elapsed_s": round(elapsed, 2),
+        # How many chunks the writer actually received per case (several sub-queries
+        # can exceed one-per-page), so the judge-context effect is auditable.
+        "writer_chunks_per_case": [r.writer_chunks for r in responses],
+        "decisions_per_case": decisions,
         "report": report.model_dump(),
         "cases": [[c.model_dump() for c in run] for run in all_runs],
     }
