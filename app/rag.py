@@ -271,6 +271,7 @@ def answer_question(
 
     # Verify citations against what was actually retrieved. Fabricated citations
     # are marked [unverified] in the returned answer (deterministic, no LLM call).
+    raw_answer = answer_text  # keep the pre-Verifier text for the eval case store
     verification = None
     if verify:
         verification, answer_text = verify_citations(answer_text, citations)
@@ -294,6 +295,7 @@ def answer_question(
     return AnswerResponse(
         question=question,
         answer=answer_text,
+        raw_answer=raw_answer,
         sources=sources,
         evidence=evidence,
         latency_ms=breakdown.total_ms,

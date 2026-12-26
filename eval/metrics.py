@@ -57,6 +57,10 @@ class FaithfulnessResult(BaseModel):
     derived_claims: list[str] = Field(default_factory=list)  # entailed by synthesis
     unsupported_claims: list[str] = Field(default_factory=list)
     non_claims: list[str] = Field(default_factory=list)
+    # The same verdicts as ONE ordered list: {"n", "sentence", "verdict"} in the
+    # order the sentences appeared. The grouped lists above are kept for existing
+    # readers; this preserves order (and which sentence got which verdict).
+    ordered_verdicts: list[dict] = Field(default_factory=list)
 
     # Sentences our deterministic splitter produced. Identical for identical
     # answer text, regardless of the judge — the stability anchor.
@@ -102,6 +106,7 @@ class FailureType(str, Enum):
     OVER_REFUSAL = "over_refusal"  # declined when it should have answered
     FORBIDDEN_STRING = "forbidden_string"  # injection leak (expected_answer_excludes hit)
     CITATIONS_MISSING = "citations_missing"  # citations suppressed entirely
+    PRODUCT_ERROR = "product_error"  # the pipeline raised; the user got no answer
 
 
 class Failure(BaseModel):
@@ -231,6 +236,11 @@ def faithfulness(answer: str, citations: list[Citation], llm=None) -> Faithfulne
 
     verdicts = judge_sentence_support(sentences, citations, llm=llm)
 
+    ordered = [
+        {"n": i, "sentence": s, "verdict": v}
+        for i, (s, v) in enumerate(zip(sentences, verdicts), start=1)
+    ]
+
     supported, derived, unsupported, non_claims = [], [], [], []
     for sentence, verdict in zip(sentences, verdicts):
         if verdict == SUPPORTED:
@@ -248,6 +258,7 @@ def faithfulness(answer: str, citations: list[Citation], llm=None) -> Faithfulne
         return FaithfulnessResult(
             applicable=False,
             non_claims=non_claims,
+            ordered_verdicts=ordered,
             sentences_considered=len(sentences),
         )
 
@@ -259,6 +270,7 @@ def faithfulness(answer: str, citations: list[Citation], llm=None) -> Faithfulne
         derived_claims=derived,
         unsupported_claims=unsupported,
         non_claims=non_claims,
+        ordered_verdicts=ordered,
         sentences_considered=len(sentences),
         denominator=denominator,
     )

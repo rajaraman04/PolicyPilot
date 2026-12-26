@@ -74,6 +74,9 @@ class AnswerResponse(BaseModel):
 
     question: str
     answer: str
+    # The generated answer BEFORE the Verifier marked any fabricated citation.
+    # Equals `answer` when the Verifier is off. Internal/eval use only.
+    raw_answer: str = ""
     # `sources` are display previews (snippet truncated to ~240 chars), one per
     # (document, page). `evidence` is EXACTLY the citation list the writer model
     # was given — same chunks (including two from one page), same order, same raw

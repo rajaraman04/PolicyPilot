@@ -13,10 +13,12 @@ from app.verifier import verify_citations
 
 def verifier_node(state: dict) -> dict:
     citations = state.get("citations", [])
-    verification, marked = verify_citations(state["answer"], citations)
+    raw = state["answer"]  # what the writer produced, before any marking
+    verification, marked = verify_citations(raw, citations)
     decision, confidence = decide(marked, citations, verification)
     return {
         "answer": marked,
+        "raw_answer": raw,
         "verification": verification,
         "decision": decision,
         "confidence": confidence,

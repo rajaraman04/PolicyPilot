@@ -64,6 +64,21 @@ def cite(doc="nist_csf.pdf", page=8, snippet="text"):
     return Citation(document=doc, page=page, snippet=snippet)
 
 
+def test_faithfulness_records_ordered_verdicts():
+    """ordered_verdicts is one list in sentence order, keyed by n; grouped lists stay."""
+    from eval.metrics import faithfulness
+    answer = ("The Detect function spots events (nist_csf.pdf, p.8). "
+              "It also invents a fake statistic of 99 percent (nist_csf.pdf, p.8).")
+    judge = VerdictLLM(default="SUPPORTED", overrides={2: "UNSUPPORTED"})
+    fai = faithfulness(answer, [cite()], llm=judge)
+    ov = fai.ordered_verdicts
+    assert [e["n"] for e in ov] == [1, 2]                 # ordered by sentence
+    assert ov[0]["verdict"] == "SUPPORTED" and ov[1]["verdict"] == "UNSUPPORTED"
+    assert "Detect" in ov[0]["sentence"]
+    # Grouped lists are still present.
+    assert fai.supported_claims and fai.unsupported_claims
+
+
 # --- citation parsing / sentence splitting ---------------------------------
 
 

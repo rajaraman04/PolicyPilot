@@ -32,6 +32,7 @@ class GraphState(TypedDict, total=False):
     planner_fallback: bool
     citations: list[Citation]
     answer: str
+    raw_answer: str  # the generated answer BEFORE the Verifier marked it
     verification: VerificationResult
     decision: Decision
     confidence: float
