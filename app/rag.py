@@ -195,7 +195,11 @@ def _log_breakdown(question: str, b: LatencyBreakdown) -> None:
 
 
 def answer_question(
-    question: str, top_k: int | None = None, verify: bool = True, plan: bool = False
+    question: str,
+    top_k: int | None = None,
+    verify: bool = True,
+    plan: bool = False,
+    dedupe_mode: str | None = None,
 ) -> AnswerResponse:
     """Retrieve evidence and produce a grounded, cited answer.
 
@@ -218,7 +222,8 @@ def answer_question(
         t_plan = time.perf_counter()
         planned_queries, plan_usage, _ = plan_query(question)
         plan_ms = (time.perf_counter() - t_plan) * 1000
-        citations, timings = _retriever.retrieve_multi(planned_queries, total_k=top_k)
+        citations, timings = _retriever.retrieve_multi(
+            planned_queries, total_k=top_k, mode=dedupe_mode)
     else:
         citations, timings = _retriever.retrieve_timed(question, top_k=top_k)
 

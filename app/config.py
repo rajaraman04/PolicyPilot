@@ -34,6 +34,11 @@ class Settings(BaseSettings):
 
     # --- Retrieval ---
     top_k: int = 5
+    # How retrieve_multi() merges chunks across sub-queries:
+    #   "page"  = one chunk per (document, page), first seen (default; old behaviour)
+    #   "chunk" = keep different chunks from the same page, drop only exact duplicates
+    # Product default stays "page"; the eval can override it to measure the effect.
+    dedupe_mode: str = "page"
 
     # --- Reproducibility ---
     # Seed passed to providers that support it (OpenAI). Best-effort: results

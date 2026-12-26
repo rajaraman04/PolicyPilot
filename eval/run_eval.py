@@ -155,12 +155,16 @@ def _resolve_path(args) -> tuple[str, bool]:
     legacy --plan still selects the planner path and still works on its own, but
     combining it with --path is an error so a path is never chosen silently.
     """
+    chunk = getattr(args, "chunk_mode", None)
+
     if args.plan and args.path:
         raise SystemExit("choose either --path or the legacy --plan, not both.")
 
     if args.ablation:
         if args.plan or (args.path and args.path != "single"):
             raise SystemExit("--ablation runs the single-pass arms only; drop --path/--plan.")
+        if chunk:
+            raise SystemExit("--chunk-mode has no effect in --ablation (single-pass); remove it.")
         return "single", not args.no_verifier
 
     if args.plan:
@@ -173,6 +177,10 @@ def _resolve_path(args) -> tuple[str, bool]:
     if path == "graph" and args.no_verifier:
         raise SystemExit("the graph path always verifies; --no-verifier is not valid with --path graph.")
 
+    if chunk and path == "single":
+        raise SystemExit("--chunk-mode only affects retrieve_multi (the graph/planner "
+                         "paths); it has no effect with --path single.")
+
     return path, not args.no_verifier
 
 
@@ -184,18 +192,20 @@ def _print_run_context(path: str, args, verify: bool) -> None:
         print(f"MODE: ablation (single-pass control vs +verifier)   "
               f"top_k: {top_k}   judge-context: {args.judge_context}")
     else:
-        print(f"PATH: {path}   top_k: {top_k}   "
+        dedupe = args.chunk_mode or settings.dedupe_mode
+        print(f"PATH: {path}   top_k: {top_k}   dedupe: {dedupe}   "
               f"verifier: {'on' if verify else 'off'}   judge-context: {args.judge_context}")
     if args.dry_run:
         print("  (dry run — no API calls)")
 
 
-def _run_case(question: str, path: str, top_k: int | None, verify: bool) -> PathResponse:
+def _run_case(question: str, path: str, top_k: int | None, verify: bool,
+              dedupe_mode: str | None = None) -> PathResponse:
     """Run one question through the selected path and normalise the result."""
     top_k_used = top_k if top_k is not None else settings.top_k
 
     if path == "graph":
-        st = run_graph(question, top_k=top_k)
+        st = run_graph(question, top_k=top_k, dedupe_mode=dedupe_mode)
         citations = st.get("citations", []) or []
         return PathResponse(
             answer=st["answer"],
@@ -215,7 +225,8 @@ def _run_case(question: str, path: str, top_k: int | None, verify: bool) -> Path
             writer_chunks=len(citations),
         )
 
-    resp = answer_question(question, top_k=top_k, verify=verify, plan=(path == "planner"))
+    resp = answer_question(question, top_k=top_k, verify=verify, plan=(path == "planner"),
+                           dedupe_mode=dedupe_mode)
     return PathResponse(
         answer=resp.answer,
         evidence=resp.evidence,
@@ -346,6 +357,10 @@ def main() -> None:
                              "answer_question(plan=True) for run A")
     parser.add_argument("--top-k", type=int, default=None,
                         help="retrieval budget; applies on every path. Default: settings.top_k")
+    parser.add_argument("--chunk-mode", choices=["page", "chunk"], default=None,
+                        help="retrieve_multi merge mode (graph/planner only): 'page' (one "
+                             "chunk per page, default) or 'chunk' (keep different same-page "
+                             "chunks). Default: settings.dedupe_mode")
     parser.add_argument("--no-verifier", action="store_true",
                         help="disable the citation verifier (single/planner paths only)")
     parser.add_argument("--plan", action="store_true",
@@ -412,13 +427,14 @@ def main() -> None:
     warmup()
     reset_judge_usage()
 
+    dedupe_mode = args.chunk_mode or settings.dedupe_mode
     all_runs, responses, decisions = [], [], []
     for run_no in range(1, args.runs + 1):
         results = []
         for i, q in enumerate(questions, start=1):
             print(f"\rrun {run_no}/{args.runs}  case {i}/{len(questions)}  {q.id}   ",
                   end="", flush=True)
-            resp = _run_case(q.question, path, args.top_k, verify)
+            resp = _run_case(q.question, path, args.top_k, verify, dedupe_mode)
             responses.append(resp)
             decisions.append(resp.decision.value if isinstance(resp.decision, Decision) else None)
             results.append(evaluate_case(q, resp.answer, _judge_citations(resp, args.judge_context)))
@@ -453,6 +469,7 @@ def main() -> None:
         "system_fingerprint": responses[0].system_fingerprint if responses else None,
         "llm_seed": settings.llm_seed,
         "top_k": top_k_used,
+        "dedupe_mode": dedupe_mode,
         "embed_model": settings.embed_model,
         "judge_usage": judge_usage,
         "judge_cost_usd": judge_cost,

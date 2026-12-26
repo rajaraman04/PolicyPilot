@@ -142,7 +142,7 @@ class _FakeRetriever:
         self.citations = citations
         self.multi_calls = []
 
-    def retrieve_multi(self, queries, total_k=None):
+    def retrieve_multi(self, queries, total_k=None, mode=None):
         self.multi_calls.append(list(queries))
         return list(self.citations), {"embed_ms": 0.0, "retrieval_ms": 0.0}
 

@@ -83,20 +83,31 @@ class Retriever:
         return self._to_citations(result), timings
 
     def retrieve_multi(
-        self, queries: list[str], total_k: int | None = None
+        self, queries: list[str], total_k: int | None = None, mode: str | None = None
     ) -> tuple[list[Citation], dict[str, float]]:
         """Retrieve for several sub-queries under a SHARED budget, then merge.
 
         Each sub-query gets ceil(total_k / n) chunks, so total context stays
         ~total_k while every sub-query (hence every document) is represented.
-        Results are merged and deduped by (document, page), first-seen order
-        preserved. Timings are summed across sub-queries.
+        Timings are summed across sub-queries. First-seen order is preserved.
+
+        ``mode`` controls how chunks are merged (defaults to settings.dedupe_mode):
+          "page"  - keep one chunk per (document, page); drop later same-page chunks.
+          "chunk" - keep different chunks from the same page; drop only EXACT
+                    duplicates (same document, page AND text). Two chunks that
+                    merely overlap are different and are both kept. This can send
+                    more text to the model (see the eval's run D).
         """
+        mode = mode or settings.dedupe_mode
+        if mode not in ("page", "chunk"):
+            raise ValueError(f"unknown dedupe mode {mode!r} (expected 'page' or 'chunk')")
+
         total_k = total_k or self.top_k
         queries = [q for q in queries if q and q.strip()] or [""]
         per_query = max(1, math.ceil(total_k / len(queries)))
 
-        merged: dict[tuple[str, int], Citation] = {}
+        out: list[Citation] = []
+        seen: set[tuple] = set()
         embed_ms = retrieval_ms = 0.0
         for q in queries:
             cites, timings = self.retrieve_timed(q, top_k=per_query)
@@ -104,9 +115,14 @@ class Retriever:
             retrieval_ms += timings["retrieval_ms"]
             for c in cites:
                 key = (c.document.lower(), c.page)
-                merged.setdefault(key, c)
+                if mode == "chunk":
+                    key = (c.document.lower(), c.page, c.snippet)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(c)
 
-        return list(merged.values()), {
+        return out, {
             "embed_ms": round(embed_ms, 1),
             "retrieval_ms": round(retrieval_ms, 1),
         }

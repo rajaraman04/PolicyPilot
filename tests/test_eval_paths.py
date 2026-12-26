@@ -56,8 +56,9 @@ class RecordingRetriever:
         self.last_top_k = top_k
         return list(self.citations), {"embed_ms": 0.0, "retrieval_ms": 0.0}
 
-    def retrieve_multi(self, queries, total_k=None):
+    def retrieve_multi(self, queries, total_k=None, mode=None):
         self.last_total_k = total_k
+        self.last_mode = mode
         return list(self.citations), {"embed_ms": 0.0, "retrieval_ms": 0.0}
 
 
@@ -199,6 +200,24 @@ def test_resolve_path_rejects_ablation_with_graph():
     from eval.run_eval import _resolve_path
     with pytest.raises(SystemExit):
         _resolve_path(_args(path="graph", ablation=True))
+
+
+def test_resolve_path_rejects_chunk_mode_with_single():
+    from eval.run_eval import _resolve_path
+    with pytest.raises(SystemExit):
+        _resolve_path(_args(path="single", chunk_mode="chunk"))
+
+
+def test_resolve_path_rejects_chunk_mode_with_ablation():
+    from eval.run_eval import _resolve_path
+    with pytest.raises(SystemExit):
+        _resolve_path(_args(ablation=True, chunk_mode="chunk"))
+
+
+def test_resolve_path_allows_chunk_mode_with_graph_and_planner():
+    from eval.run_eval import _resolve_path
+    assert _resolve_path(_args(path="graph", chunk_mode="chunk")) == ("graph", True)
+    assert _resolve_path(_args(plan=True, chunk_mode="chunk")) == ("planner", True)
 
 
 # --- ablation mode (its own code path) -------------------------------------

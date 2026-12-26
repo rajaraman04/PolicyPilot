@@ -27,6 +27,7 @@ class GraphState(TypedDict, total=False):
 
     question: str
     top_k: int | None
+    dedupe_mode: str | None
     planned_queries: list[str]
     planner_fallback: bool
     citations: list[Citation]
@@ -64,7 +65,7 @@ def _graph():
     return _compiled
 
 
-def run_graph(question: str, top_k: int | None = None) -> dict:
+def run_graph(question: str, top_k: int | None = None, dedupe_mode: str | None = None) -> dict:
     """Run the agentic graph and return its final state, with latency/cost folded in.
 
     This is the single source of truth for the product flow: both POST /query and
@@ -74,7 +75,8 @@ def run_graph(question: str, top_k: int | None = None) -> dict:
     ``latency_ms``, ``cost_usd``, ``usage``, ``model`` and ``system_fingerprint``.
     """
     start = time.perf_counter()
-    final = _graph().invoke({"question": question, "top_k": top_k})
+    final = _graph().invoke(
+        {"question": question, "top_k": top_k, "dedupe_mode": dedupe_mode})
     final["latency_ms"] = round((time.perf_counter() - start) * 1000, 1)
 
     # Product cost = Planner + generation tokens (the judge is eval-only). The
