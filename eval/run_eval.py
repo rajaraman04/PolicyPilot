@@ -42,6 +42,11 @@ from eval.aggregate import (  # noqa: E402
     attach_telemetry,
     summarize_failure_counts,
 )
+from eval.decision_report import (  # noqa: E402
+    ERROR,
+    build_decision_report,
+    render_decision_report,
+)
 from eval.gold_set import Category, load_gold_set  # noqa: E402
 from eval.judge import get_judge_usage, reset_judge_usage  # noqa: E402
 from eval.metrics import evaluate_case  # noqa: E402
@@ -246,6 +251,40 @@ def _run_case(question: str, path: str, top_k: int | None, verify: bool,
     )
 
 
+@dataclass
+class CaseOutcome:
+    """Result of running + grading one case, separating the two failure kinds.
+
+    PRODUCT error: the pipeline raised, so there is NO decision -> decision_entry
+      carries the ERROR sentinel (counted wrong by the decision report), no
+      response, no grade.
+    JUDGE error: the pipeline returned a valid decision but grading raised -> the
+      decision_entry carries the real decision (still scored), response is kept,
+      but there is no CaseResult (the case is absent from the judge averages).
+    """
+    decision_entry: tuple          # (id, Decision | ERROR)
+    response: object | None        # PathResponse, or None on a product error
+    case_result: object | None     # CaseResult, or None on product/judge error
+    product_error: str | None
+    judge_error: str | None
+
+
+def _score_one(q, path, top_k, verify, dedupe_mode, judge_context) -> CaseOutcome:
+    """Run the product, then grade it, catching the two failures independently."""
+    try:
+        resp = _run_case(q.question, path, top_k, verify, dedupe_mode)
+    except Exception as exc:  # PRODUCT error: no decision exists
+        return CaseOutcome((q.id, ERROR), None, None, f"{type(exc).__name__}: {exc}", None)
+
+    decision = resp.decision if isinstance(resp.decision, Decision) else ERROR
+    try:
+        case = evaluate_case(q, resp.answer, _judge_citations(resp, judge_context))
+    except Exception as exc:  # JUDGE error: decision is valid, only grading failed
+        return CaseOutcome((q.id, decision), resp, None, None, f"{type(exc).__name__}: {exc}")
+
+    return CaseOutcome((q.id, decision), resp, case, None, None)
+
+
 def _run_ablation(questions, runs, judge_context="full", top_k=None):
     """Run both arms on ONE shared generation per case, toggling only the verifier.
 
@@ -429,19 +468,39 @@ def main() -> None:
 
     dedupe_mode = args.chunk_mode or settings.dedupe_mode
     all_runs, responses, decisions = [], [], []
+    decision_records = []        # per run: [(id, Decision|ERROR)], graph path only
+    product_errors: dict[str, str] = {}   # graph failed -> no decision (counts wrong)
+    judge_errors: dict[str, str] = {}     # graph ok, grading failed -> decision still valid
     for run_no in range(1, args.runs + 1):
         results = []
+        run_decisions = []
         for i, q in enumerate(questions, start=1):
             print(f"\rrun {run_no}/{args.runs}  case {i}/{len(questions)}  {q.id}   ",
                   end="", flush=True)
-            resp = _run_case(q.question, path, args.top_k, verify, dedupe_mode)
-            responses.append(resp)
-            decisions.append(resp.decision.value if isinstance(resp.decision, Decision) else None)
-            results.append(evaluate_case(q, resp.answer, _judge_citations(resp, args.judge_context)))
+            oc = _score_one(q, path, args.top_k, verify, dedupe_mode, args.judge_context)
+            run_decisions.append(oc.decision_entry)
+            if oc.product_error:
+                product_errors[q.id] = oc.product_error
+                print(f"\n  ! {q.id} PRODUCT error (no decision): {oc.product_error}")
+                continue
+            responses.append(oc.response)
+            decisions.append(
+                oc.response.decision.value if isinstance(oc.response.decision, Decision) else None)
+            if oc.judge_error:
+                judge_errors[q.id] = oc.judge_error
+                print(f"\n  ! {q.id} JUDGE error (decision kept, not scored): {oc.judge_error}")
+                continue
+            results.append(oc.case_result)
         all_runs.append(results)
+        decision_records.append(run_decisions)
     print()
+    if judge_errors:
+        print(f"  judge errors: {len(judge_errors)} case(s) kept their decision but are "
+              f"absent from the faithfulness averages: {', '.join(sorted(judge_errors))}")
 
     report = attach_telemetry(aggregate(all_runs), responses)
+    decision_report = (build_decision_report(questions, decision_records, product_errors)
+                       if path == "graph" else None)
 
     judge_usage = get_judge_usage()
     judge_cost = estimate_cost_usd(
@@ -451,6 +510,12 @@ def main() -> None:
     )
     elapsed = time.perf_counter() - started
     _print_summary(report, judge_cost, judge_usage, elapsed)
+
+    print()
+    if decision_report is not None:
+        print(render_decision_report(decision_report))
+    else:
+        print(f"DECISION ACCURACY: n/a (only measured on the graph path; this run used '{path}')")
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -478,6 +543,7 @@ def main() -> None:
         # can exceed one-per-page), so the judge-context effect is auditable.
         "writer_chunks_per_case": [r.writer_chunks for r in responses],
         "decisions_per_case": decisions,
+        "decision_report": decision_report.to_dict() if decision_report else None,
         "report": report.model_dump(),
         "cases": [[c.model_dump() for c in run] for run in all_runs],
     }

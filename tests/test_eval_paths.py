@@ -5,6 +5,7 @@ Everything is faked, so no paid API is called.
 
 import argparse
 import json
+import types
 
 import pytest
 
@@ -286,3 +287,39 @@ def test_ablation_writer_chunk_counts_available(monkeypatch):
                                       judge_context="full", top_k=10)
     # This is exactly what the ablation result file records as writer_chunks_per_case.
     assert [len(r.evidence) for r in responses] == [1]
+
+
+# --- product vs judge error (Task 6 follow-up) -----------------------------
+
+
+def test_score_one_product_error_has_no_decision(monkeypatch):
+    import eval.run_eval as re_
+    from eval.decision_report import ERROR
+
+    def boom(*a, **k):
+        raise RuntimeError("graph down")
+
+    monkeypatch.setattr(re_, "_run_case", boom)
+    q = types.SimpleNamespace(id="q1", question="?")
+    oc = re_._score_one(q, "graph", None, True, None, "full")
+    assert oc.decision_entry == ("q1", ERROR)      # counted wrong by the report
+    assert oc.product_error and oc.product_error.startswith("RuntimeError")
+    assert oc.response is None and oc.case_result is None and oc.judge_error is None
+
+
+def test_score_one_judge_error_keeps_valid_decision(monkeypatch):
+    import eval.run_eval as re_
+
+    resp = types.SimpleNamespace(decision=Decision.APPROVED, answer="a", evidence=[])
+    monkeypatch.setattr(re_, "_run_case", lambda *a, **k: resp)
+
+    def boom(*a, **k):
+        raise ValueError("bad judge json")
+
+    monkeypatch.setattr(re_, "evaluate_case", boom)
+    q = types.SimpleNamespace(id="q1", question="?")
+    oc = re_._score_one(q, "graph", None, True, None, "full")
+    assert oc.decision_entry == ("q1", Decision.APPROVED)  # decision is still valid
+    assert oc.judge_error and "ValueError" in oc.judge_error
+    assert oc.response is resp                              # kept
+    assert oc.case_result is None and oc.product_error is None  # just no judge metrics
